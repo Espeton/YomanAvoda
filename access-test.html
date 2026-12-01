@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>בדיקת גישה לקבצים</title>
+<style>
+  body{font-family:Arial,"Segoe UI",sans-serif; background:#f2f4f8; color:#1c2430; margin:0; padding:16px; line-height:1.5;}
+  main{max-width:640px; margin:0 auto;}
+  h1{font-size:21px; color:#14335c; margin:6px 0 4px;}
+  .card{background:#fff; border:1px solid #d6dbe4; border-radius:10px; padding:14px 16px; margin:12px 0;}
+  .card h2{font-size:16px; margin:0 0 6px; color:#14335c;}
+  button{background:#14335c; color:#fff; border:0; border-radius:8px; padding:10px 16px; font:inherit; font-weight:bold; cursor:pointer; margin:4px 0;}
+  button.secondary{background:#fff; color:#14335c; border:1px solid #14335c;}
+  button:disabled{opacity:.45; cursor:default;}
+  input{font:inherit; padding:8px; border:1px solid #bbc3d0; border-radius:8px; width:100%; box-sizing:border-box; direction:ltr; text-align:left;}
+  .res{white-space:pre-wrap; margin-top:8px; font-size:14px;}
+  .ok{color:#13703a;} .bad{color:#b3141b; font-weight:bold;} .info{color:#5a6475;}
+  .verdict{font-size:16px; font-weight:bold; margin-top:8px;}
+  .hidden{display:none;}
+</style>
+</head>
+<body>
+<main>
+  <h1>בדיקת גישה לקבצים</h1>
+  <div class="info">דף ניסוי זמני. הוא יוצר ובודק רק קבצים ששמם מתחיל ב"בדיקת-גישה", ולא נוגע בנתוני היומן.</div>
+
+  <div class="card">
+    <button id="signIn">התחברות עם Google</button>
+    <div id="who" class="res info"></div>
+  </div>
+
+  <!-- ===== the admin (owner of the files) ===== -->
+  <section id="admin" class="hidden">
+    <div class="card">
+      <h2>שלב 1 (מנהל): יצירת קבצי בדיקה ושיתוף</h2>
+      <label>המייל של המשתמש הנוסף</label>
+      <input id="email" type="email" placeholder="name@gmail.com">
+      <button id="create" disabled>צור קבצים ושתף</button>
+      <div id="createRes" class="res"></div>
+      <div id="linkBox" class="hidden">
+        <div style="margin-top:8px;">שלח למשתמש הנוסף את הקישור הזה:</div>
+        <input id="link" readonly>
+        <button id="copy" class="secondary">העתק קישור</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>שלב 3 (מנהל): הוספת תוכן חדש</h2>
+      <div class="info">אחרי שהמשתמש הנוסף סיים את שלב 2. זה מדמה תמונה שנוספת אחרי שהוא כבר בחר את הקבצים. אחרי שלב 4 לחץ כאן שוב כדי לראות גם את תוצאותיו.</div>
+      <button id="addLater" disabled>הוסף תוכן חדש והצג את התוצאות שלו</button>
+      <div id="addRes" class="res"></div>
+    </div>
+    <div class="card">
+      <h2>בסיום: ניקוי</h2>
+      <button id="cleanup" class="secondary" disabled>העבר את קבצי הבדיקה לאשפה</button>
+      <div id="cleanRes" class="res"></div>
+    </div>
+  </section>
+
+  <!-- ===== the second user ===== -->
+  <section id="guest" class="hidden">
+    <div class="card">
+      <h2>שלב 2: בחירת הקבצים (פעם אחת)</h2>
+      <div>לחץ על הכפתור. בחלון שייפתח <b>סמן את שלושת הקבצים "בדיקת-גישה-מחסן"</b> יחד (במחשב: Ctrl ולחיצה על כל אחד) ולחץ "בחירה". <b>אל תבחר</b> את הקובץ "בדיקת-גישה-ביקורת".</div>
+      <button id="pick" disabled>בחר את הקבצים</button>
+      <div id="pickRes" class="res"></div>
+    </div>
+    <div class="card">
+      <h2>שלב 4: בדיקה חוזרת בלי בחירה</h2>
+      <div class="info">אחרי שהמנהל ביצע את שלב 3: <b>סגור את הדף, פתח שוב את אותו קישור</b>, התחבר ולחץ כאן. לא צריך לבחור שוב. אפשר גם ממכשיר אחר.</div>
+      <button id="recheck" disabled>בדוק שוב</button>
+      <div id="recheckRes" class="res"></div>
+    </div>
+  </section>
+</main>
+
+<script src="https://accounts.google.com/gsi/client" async defer></script>
+<script>
+const CLIENT_ID = '313815811753-t2apguvh41f919idhsittrbb96896aov.apps.googleusercontent.com';
+const SCOPES = 'https://www.googleapis.com/auth/drive.file email profile';
+const PICKER_API_KEY = 'AIzaSyC53bnV6ykRq44h30Y1Tq68CeyiCyYcKzA';   // same browser key as the app (restricted to this site)
+const PICKER_APP_ID = '313815811753';
+const PREFIX = 'בדיקת-גישה';
+const SAVED_KEY = 'accessTestFiles';
+const API = 'https://www.googleapis.com/drive/v3/files';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
+
+let token = '', tokenClient = null, pickedThisVisit = false;
+const $ = id => document.getElementById(id);
+const params = new URLSearchParams(location.hash.slice(1));
+const validId = s => /^[\w-]{5,120}$/.test(s);
+const guestFiles = (params.get('files')||'').split(',').filter(validId);
+const guestControl = validId(params.get('ctrl')||'') ? params.get('ctrl') : '';
+const isGuest = guestFiles.length === 3 && !!guestControl;
+
+function log(box, text, cls){ const d = document.createElement('div'); if(cls) d.className = cls; d.textContent = text; $(box).appendChild(d); }
+function clearBox(box){ $(box).textContent = ''; }
+const nowText = () => new Date().toLocaleString('he-IL');
+function loadSaved(){ try{ return JSON.parse(localStorage.getItem(SAVED_KEY)||'null'); }catch(e){ return null; } }
+function storeSaved(v){ try{ v ? localStorage.setItem(SAVED_KEY, JSON.stringify(v)) : localStorage.removeItem(SAVED_KEY); }catch(e){} }
+
+async function api(url, options){
+  const o = Object.assign({}, options);
+  o.headers = Object.assign({}, o.headers, {Authorization:'Bearer '+token});
+  return fetch(url, o);
+}
+async function errorText(res){ try{ const j = await res.json(); return (j.error && j.error.message) || ('HTTP '+res.status); }catch(e){ return 'HTTP '+res.status; } }
+async function readFile(id){
+  const res = await api(`${API}/${id}?alt=media`, {cache:'no-store'});
+  if(!res.ok) return {ok:false, status:res.status, error:await errorText(res)};
+  try{ return {ok:true, data: JSON.parse(await res.text())}; }catch(e){ return {ok:false, status:res.status, error:'תוכן לא תקין'}; }
+}
+async function writeFile(id, data){
+  const res = await api(`${UPLOAD}/${id}?uploadType=media`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
+  if(!res.ok) throw new Error(await errorText(res));
+}
+async function createFile(name, data){
+  const boundary = 'accesstest' + Date.now();
+  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, mimeType:'application/json'})}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(data)}\r\n--${boundary}--`;
+  const res = await api(`${UPLOAD}?uploadType=multipart&fields=id`, {method:'POST', headers:{'Content-Type':'multipart/related; boundary='+boundary}, body});
+  if(!res.ok) throw new Error(await errorText(res));
+  return (await res.json()).id;
+}
+async function run(button, box, fn){
+  button.disabled = true;
+  try{ await fn(); }
+  catch(e){ log(box, 'תקלה: ' + (e && e.message || e), 'bad'); }
+  finally{ button.disabled = false; }
+}
+
+/* ---------- sign in ---------- */
+function onToken(resp){
+  if(!resp || !resp.access_token){ $('who').textContent = 'ההתחברות לא הושלמה.'; return; }
+  token = resp.access_token;
+  api('https://www.googleapis.com/oauth2/v3/userinfo').then(r=>r.json()).then(u=>{ $('who').textContent = 'מחובר: ' + (u.email||''); }).catch(()=>{ $('who').textContent = 'מחובר.'; });
+  if(isGuest){ $('pick').disabled = false; $('recheck').disabled = false; }
+  else { $('create').disabled = false; const has = !!loadSaved(); $('addLater').disabled = !has; $('cleanup').disabled = !has; }
+}
+$('signIn').onclick = ()=>{
+  if(typeof google === 'undefined' || !google.accounts){ $('who').textContent = 'רכיב ההתחברות של Google עוד לא נטען. נסה שוב בעוד רגע.'; return; }
+  if(!tokenClient) tokenClient = google.accounts.oauth2.initTokenClient({client_id:CLIENT_ID, scope:SCOPES, callback:onToken});
+  tokenClient.requestAccessToken({prompt:''});
+};
+
+/* ---------- admin ---------- */
+function showLink(saved){
+  $('link').value = location.href.split('#')[0] + '#files=' + saved.files.join(',') + '&ctrl=' + saved.control;
+  $('linkBox').classList.remove('hidden');
+}
+$('copy').onclick = ()=>{ $('link').select(); navigator.clipboard.writeText($('link').value).catch(()=>document.execCommand('copy')); };
+$('create').onclick = ()=> run($('create'), 'createRes', async ()=>{
+  clearBox('createRes');
+  const email = $('email').value.trim();
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ log('createRes', 'נא להזין כתובת מייל תקינה.', 'bad'); return; }
+  if(loadSaved()){ log('createRes', 'כבר קיימים קבצי בדיקה. כדי להתחיל מחדש, קודם בצע "ניקוי" למטה.', 'bad'); showLink(loadSaved()); return; }
+  const ids = [];
+  for(const name of [1,2,3].map(n=>`${PREFIX}-מחסן-${n}.json`).concat(`${PREFIX}-ביקורת.json`)){
+    const id = await createFile(name, {test:true, name, entries:[{at:nowText(), by:'מנהל', text:'תוכן התחלתי'}]});
+    ids.push(id);
+    storeSaved({files:ids.slice(0,3), control:ids[3]||'', partial:ids.length<4});
+    const p = await api(`${API}/${id}/permissions?sendNotificationEmail=false`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:'writer', type:'user', emailAddress:email})});
+    if(!p.ok) throw new Error('השיתוף נכשל: ' + await errorText(p) + ' (בצע "ניקוי" ונסה שוב)');
+    log('createRes', '✔ נוצר ושותף: ' + name, 'ok');
+  }
+  const saved = {files:ids.slice(0,3), control:ids[3]};
+  storeSaved(saved); showLink(saved);
+  $('addLater').disabled = false; $('cleanup').disabled = false;
+});
+$('addLater').onclick = ()=> run($('addLater'), 'addRes', async ()=>{
+  clearBox('addRes');
+  const saved = loadSaved();
+  if(!saved || saved.files.length<3){ log('addRes', 'אין קבצי בדיקה. בצע קודם את שלב 1.', 'bad'); return; }
+  const second = await readFile(saved.files[1]);
+  if(!second.ok) throw new Error(second.error);
+  second.data.entries.push({at:nowText(), by:'מנהל', text:'תוכן שנוסף אחרי הבחירה'});
+  await writeFile(saved.files[1], second.data);
+  log('addRes', '✔ נוסף תוכן חדש לקובץ מחסן 2.', 'ok');
+  const first = await readFile(saved.files[0]);
+  if(!first.ok) throw new Error(first.error);
+  const reports = first.data.reports || [];
+  if(!reports.length){ log('addRes', 'עוד אין תוצאות מהמשתמש הנוסף. ודא שהוא סיים את שלב 2.', 'info'); return; }
+  log('addRes', 'תוצאות שנכתבו על ידי המשתמש הנוסף (זה גם מוכיח שהוא יכול לכתוב לקבצים):');
+  reports.forEach(r=>{
+    log('addRes', `\n${r.title} · ${r.at}`);
+    r.lines.forEach(l=> log('addRes', (l.ok?'✔ ':'✘ ') + l.text, l.ok?'ok':'bad'));
+  });
+});
+$('cleanup').onclick = ()=> run($('cleanup'), 'cleanRes', async ()=>{
+  clearBox('cleanRes');
+  const saved = loadSaved();
+  if(!saved){ log('cleanRes', 'אין קבצי בדיקה לניקוי.', 'info'); return; }
+  if(!confirm('להעביר את קבצי הבדיקה לאשפה של Drive?')) return;
+  let failed = 0;
+  for(const id of saved.files.concat(saved.control).filter(Boolean)){
+    const m = await api(`${API}/${id}?fields=name,trashed`);
+    if(m.status === 404) continue;
+    const meta = m.ok ? await m.json() : null;
+    // never touch anything that isn't one of this page's own test files
+    if(!meta || !String(meta.name||'').startsWith(PREFIX)){ failed++; continue; }
+    const r = await api(`${API}/${id}`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify({trashed:true})});
+    if(!r.ok) failed++; else log('cleanRes', '✔ הועבר לאשפה: ' + meta.name, 'ok');
+  }
+  if(failed){ log('cleanRes', `${failed} קבצים לא הועברו. נסה שוב.`, 'bad'); return; }
+  storeSaved(null); $('linkBox').classList.add('hidden'); $('addLater').disabled = true;
+});
+
+/* ---------- second user ---------- */
+async function checkAll(){
+  const files = [];
+  for(const id of guestFiles) files.push(await readFile(id));
+  return {files, control: await readFile(guestControl)};
+}
+async function saveReport(title, lines){
+  const first = await readFile(guestFiles[0]);
+  if(!first.ok) return false;
+  first.data.reports = (first.data.reports || []).concat({title, at:nowText(), lines});
+  await writeFile(guestFiles[0], first.data);
+  return true;
+}
+function showLines(box, lines){ lines.forEach(l=> log(box, (l.ok?'✔ ':'✘ ') + l.text, l.ok?'ok':'bad')); }
+function openPicker(){
+  return new Promise((resolve, reject)=>{
+    const go = ()=> gapi.load('picker', ()=>{
+      const view = new google.picker.DocsView(google.picker.ViewId.DOCS).setOwnedByMe(false).setIncludeFolders(false).setLabel('שותף איתי');
+      view.setQuery(PREFIX);
+      new google.picker.PickerBuilder().setOAuthToken(token).setDeveloperKey(PICKER_API_KEY).setAppId(PICKER_APP_ID)
+        .addView(view).enableFeature(google.picker.Feature.MULTISELECT_ENABLED).setLocale('iw').setTitle('סמן את שלושת קבצי המחסן')
+        .setCallback(d=>{ if(d.action==='picked') resolve(d.docs); else if(d.action==='cancel') resolve(null); }).build().setVisible(true);
+    });
+    if(window.gapi && gapi.load) return go();
+    const s = document.createElement('script'); s.src = 'https://apis.google.com/js/api.js'; s.onload = go; s.onerror = ()=> reject(new Error('טעינת רכיב הבחירה של Google נכשלה'));
+    document.head.appendChild(s);
+  });
+}
+$('pick').onclick = ()=> run($('pick'), 'pickRes', async ()=>{
+  clearBox('pickRes');
+  const before = await checkAll();
+  const openedBefore = before.files.filter(f=>f.ok).length;
+  const docs = await openPicker();
+  if(!docs){ log('pickRes', 'הבחירה בוטלה.', 'info'); return; }
+  pickedThisVisit = true;
+  const after = await checkAll();
+  const lines = [
+    {ok:true, text: openedBefore===0 ? 'לפני הבחירה: אף קובץ לא היה נגיש (כצפוי)' : `לפני הבחירה: ${openedBefore} מתוך 3 כבר היו נגישים (כנראה מבחירה קודמת)`},
+    {ok: after.files.every(f=>f.ok), text:`אחרי בחירה אחת: ${after.files.filter(f=>f.ok).length} מתוך 3 קבצים נגישים (נבחרו ${docs.length})`},
+    {ok: !after.control.ok, text: after.control.ok ? 'קובץ הביקורת, שלא נבחר, נגיש' : 'קובץ הביקורת, שלא נבחר, לא נגיש (כצפוי)'}
+  ];
+  showLines('pickRes', lines);
+  if(!after.files.every(f=>f.ok)){
+    log('pickRes', 'לא כל שלושת הקבצים נגישים. לחץ שוב על הכפתור וסמן את שלושתם יחד.', 'bad');
+    if(after.files[0].ok) await saveReport('שלב 2', lines);
+    return;
+  }
+  if(await saveReport('שלב 2', lines)) log('pickRes', '✔ כתיבה לקובץ הצליחה. אפשר לעדכן את המנהל שיבצע את שלב 3.', 'ok');
+});
+$('recheck').onclick = ()=> run($('recheck'), 'recheckRes', async ()=>{
+  clearBox('recheckRes');
+  if(pickedThisVisit){ log('recheckRes', 'בחרת קבצים בביקור הזה. סגור את הדף, פתח שוב את הקישור, התחבר ולחץ כאן.', 'bad'); return; }
+  const now = await checkAll();
+  const second = now.files[1];
+  const seesNew = second.ok && second.data.entries.some(e=>e.text==='תוכן שנוסף אחרי הבחירה');
+  const lines = [
+    {ok: now.files.every(f=>f.ok), text:`בביקור חדש, בלי לבחור שוב: ${now.files.filter(f=>f.ok).length} מתוך 3 קבצים נגישים`},
+    {ok: seesNew, text: seesNew ? 'התוכן שהמנהל הוסיף אחרי הבחירה מוצג' : 'התוכן החדש של המנהל לא נמצא (ודא שהמנהל ביצע את שלב 3)'}
+  ];
+  showLines('recheckRes', lines);
+  const allOk = lines.every(l=>l.ok);
+  log('recheckRes', allOk ? '✅ הבדיקה עברה בהצלחה' : '❌ הבדיקה לא עברה. שלח צילום מסך למנהל.', 'verdict ' + (allOk?'ok':'bad'));
+  await saveReport('שלב 4', lines);
+});
+
+/* ---------- start ---------- */
+$(isGuest ? 'guest' : 'admin').classList.remove('hidden');
+if(!isGuest && location.hash.length > 1) $('who').textContent = 'הקישור לא שלם. בקש מהמנהל לשלוח אותו שוב.';
+if(!isGuest && loadSaved() && loadSaved().control) showLink(loadSaved());
+</script>
+</body>
+</html>
