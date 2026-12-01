@@ -5024,6 +5024,57 @@ function recomputeWorkCardTotals(workerId){
 }
 
 /* ===================== REQ-010: Search ===================== */
+/* Free-text search over the WHOLE log (01.12.2026: "שופל" in the equipment section wasn't found, because only a few sections
+   were searched). Every section is turned into readable text lines - ids are replaced by the names shown on screen - so a
+   new section only has to be added here. */
+function logSearchSections(l){
+  const byId = (list, id)=> id ? list.find(x=>x.id===id) : null;
+  const who = r=>{
+    const c = byId(contractors, r.contractorId), cr = byId(crews, r.crewId);
+    return [c && c.name, c && c.specialty, cr && cr.name, cr && cr.description];
+  };
+  const captions = list=> (list||[]).map(ph=>ph.caption);
+  const line = parts=> parts.filter(v=> v!==undefined && v!==null && v!=='').join(' · ');
+  const rows = (list, fn)=> (list||[]).map(r=> line(fn(r))).filter(Boolean);
+  const proj = byId(projects, l.projectId);
+  return [
+    ['נוכחות קבלני משנה', rows(l.attendance, a=>[...who(a), a.note])],
+    ['כלי צמ"ה', rows(l.equipment, e=>[e.type, ...who(e)])],
+    ['תיעוד ביצוע', rows(l.execution, x=>[(x.locationId||x.location) ? execLocationText(x) : '', ...who(x), x.description])],
+    ['יומיות', rows(l.dailyWork, d=>[...who(d), d.description])],
+    ['תיעוד צילומי', captions(l.photos).filter(Boolean)],
+    ['ביקורים באתר', rows(l.visitors, v=>[v.name, v.org, v.purpose, v.instructions])],
+    ['חריגים', rows(normalizeContractorRows(l.exceptions), x=>[...who(x), x.description, ...captions(x.photos)])],
+    ['תכנון', rows(normalizeContractorRows(l.planning), x=>[...who(x), x.description])],
+    ['הזמנות שבוצעו', rows(l.ordersPlaced, o=>[o.supplier, o.equipment])],
+    ['הזמנות שהתקבלו', rows(l.orders, o=>[o.supplier, o.equipment])],
+    ['קיזוזים', rows(l.deductions, d=>[...who(d), d.reason])],
+    ['הערות', [l.notes, ...captions(l.notesPhotos)].filter(Boolean)],
+    ['עובדי חברה', [l.companyEmployees].filter(Boolean)],
+    ['פרטי היומן', [line([proj && proj.name, subProjectText(l), l.weather, l.siteManagerAtDate, l.signedBy])].filter(Boolean)],
+  ];
+}
+/* the Hebrew geresh / gershayim and curly quotes match the plain keyboard ones (צמ״ה = צמ"ה) */
+function searchNorm(s){ return String(s||'').toLowerCase().replace(/[״“”]/g,'"').replace(/[׳‘’]/g,"'").replace(/\s+/g,' ').trim(); }
+/* null = no match. A log matches when every typed word appears somewhere in it; returns where each was found. */
+function logSearchMatches(l, query){
+  const words = searchNorm(query).split(' ').filter(Boolean);
+  const found = new Set(), hits = [];
+  logSearchSections(l).forEach(([label, lines])=>{
+    let first = null;
+    lines.forEach(text=>{
+      const flat = String(text).replace(/\s+/g,' '), n = searchNorm(flat);
+      words.forEach(w=>{
+        const at = n.indexOf(w);
+        if(at<0) return;
+        found.add(w);
+        if(!first){ const from = Math.max(0, at-30); first = (from>0?'...':'') + flat.slice(from, at+w.length+40) + (flat.length > at+w.length+40 ? '...' : ''); }
+      });
+    });
+    if(first) hits.push({label, snippet:first});
+  });
+  return words.every(w=>found.has(w)) ? hits : null;
+}
 function renderSearch(main){
   const card = document.createElement('div');
   card.className='card';
@@ -5041,7 +5092,7 @@ function renderSearch(main){
       </div>
       <div><label>מתאריך</label><input type="date" id="s_from"></div>
       <div><label>עד תאריך</label><input type="date" id="s_to"></div>
-      <div><label>מילת חיפוש (בתוך רישומי ביצוע / ביקורים)</label><input id="s_kw" placeholder="לדוגמה: איטום"></div>
+      <div><label>מילת חיפוש (בכל חלקי היומן)</label><input id="s_kw" placeholder="לדוגמה: שופל / איטום"></div>
     </div>
     <button class="btn" id="s_go">חפש</button>
     <div class="row-actions" style="margin-top:10px;">
@@ -5059,6 +5110,7 @@ function renderSearch(main){
   `;
   main.appendChild(card);
   document.getElementById('s_go').onclick = doSearch;
+  document.getElementById('s_kw').addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); doSearch(); } });
   doSearch();
 
   document.getElementById('s_printSelected').onclick = ()=>{
@@ -5080,29 +5132,25 @@ function renderSearch(main){
     const subProjId = document.getElementById('s_subproject').value;
     const from = document.getElementById('s_from').value;
     const to = document.getElementById('s_to').value;
-    const kw = document.getElementById('s_kw').value.trim().toLowerCase();
+    const kw = document.getElementById('s_kw').value.trim();
+    const kwHits = new Map(); // log id -> where the words were found
     let results = logs.filter(l=>{
       if(pid && l.projectId!==pid) return false;
       if(subProjId && l.subProjectId!==subProjId) return false;
       if(from && l.date < from) return false;
       if(to && l.date > to) return false;
       if(locId && !(l.execution||[]).some(x=>x.locationId===locId)) return false;
-      if(kw){
-        const hay = [
-          ...(l.execution||[]).map(x=> execLocationText(x)+' '+execContractorText(x)+' '+(x.description||'')),
-          ...(l.visitors||[]).map(x=>(x.purpose||'')+' '+(x.instructions||'')+' '+(x.name||'')),
-          ...(l.dailyWork||[]).map(x=> execContractorText(x)+' '+(x.description||'')),
-          ...(l.orders||[]).map(x=>(x.supplier||'')+' '+(x.equipment||'')),
-          ...(l.ordersPlaced||[]).map(x=>(x.supplier||'')+' '+(x.equipment||''))
-        ].join(' ').toLowerCase();
-        if(!hay.includes(kw)) return false;
+      if(searchNorm(kw)){
+        const hits = logSearchMatches(l, kw);
+        if(!hits) return false;
+        kwHits.set(l.id, hits);
       }
       return true;
     }).sort((a,b)=> b.date.localeCompare(a.date));
 
     const box = document.getElementById('s_results');
     if(results.length===0){ box.innerHTML = '<div class="empty">לא נמצאו יומנים תואמים.</div>'; updateBatchPrintBar(); return; }
-    box.innerHTML = results.map(l=>{
+    box.innerHTML = (searchNorm(kw) ? `<div class="hint" style="margin-bottom:6px;">נמצאו ${results.length} יומנים</div>` : '') + results.map(l=>{
       const proj = projects.find(p=>p.id===l.projectId);
       const statusBadge = l.deleted ? '<span class="badge danger">מבוטל</span>' : (l.signedBy?'<span class="badge">נחתם</span>':'<span class="badge gray">טיוטה</span>');
       return `
@@ -5118,6 +5166,7 @@ function renderSearch(main){
           </div>
         </div>
         <div class="meta hint">${(l.execution||[]).length} רישומי ביצוע · ${(l.attendance||[]).length} קבלנים · ${(l.photos||[]).length} תמונות · ${(l.visitors||[]).length} ביקורים</div>
+        ${kwHits.has(l.id)?`<div class="search-hits" style="font-size:12.5px; margin-top:4px;">${kwHits.get(l.id).map(h=>`<div><b>נמצא ב${esc(h.label)}:</b> ${esc(h.snippet)}</div>`).join('')}</div>`:''}
       </div>`;
     }).join('');
     box.querySelectorAll('button.btn.secondary[data-id]').forEach(b=>{
