@@ -939,7 +939,7 @@ async function flushSave(){
   setDriveStatus('שומר...');
   const t0 = Date.now();
   driveSaveNow();
-  while((driveSaveInFlight || driveSavePending) && Date.now()-t0 < 60000) await new Promise(r=>setTimeout(r,150));
+  while((driveSaveInFlight || driveSavePending) && Date.now()-t0 < 15*60000) await new Promise(r=>setTimeout(r,150));
   toast(driveDirty ? '⚠ השמירה לא הושלמה - ראה את ההודעה בחלון או בראש המסך' : 'נשמר ב-Drive ✓');
 }
 /* Deep snapshot of the full payload, taken right after a load or a successful save - the common
@@ -966,21 +966,76 @@ const collectionAccessors = {
    remote} for a plain field, or {field, rowConflicts:[{id,fields:[...]}]} for one of the log's
    own row lists (attendance/execution/...). */
 let activeLogMergeConflicts = null;
+/* ---- Save transfers that can't hang silently (01.12.2026) ----
+   fetch() has no time limit and reports no upload progress, so one stalled request used to block every later save with
+   no message. The save path therefore uses XMLHttpRequest: it is aborted only when NOTHING moves for DRIVE_STALL_MS (a slow
+   but advancing upload is never cut), or when Drive doesn't answer DRIVE_RESPONSE_MS after the last byte was sent. */
+let DRIVE_STALL_MS = 60000, DRIVE_RESPONSE_MS = 180000;
+let unconfirmedUpload = null; // body of an upload whose answer never arrived - it may still have reached Drive
+function driveXhrOnce(url, {method='GET', headers={}, body=null, onProgress=null}={}){
+  return new Promise((resolve, reject)=>{
+    const x = new XMLHttpRequest();
+    let timer = null, stalled = false;
+    const arm = ms=>{ clearTimeout(timer); timer = setTimeout(()=>{ stalled = true; x.abort(); }, ms); };
+    x.open(method, url);
+    Object.entries(headers).forEach(([k,v])=> x.setRequestHeader(k, v));
+    x.setRequestHeader('Authorization', 'Bearer '+accessToken);
+    let uploaded = false;
+    if(body!==null){
+      x.upload.onprogress = e=>{ if(uploaded) return; arm(DRIVE_STALL_MS); if(onProgress && e.lengthComputable) onProgress(e.loaded, e.total); };
+      x.upload.onload = ()=>{ uploaded = true; arm(DRIVE_RESPONSE_MS); if(onProgress) onProgress(-1, -1); };
+    }
+    x.onprogress = e=>{ arm(DRIVE_STALL_MS); if(onProgress && body===null) onProgress(e.loaded, e.lengthComputable ? e.total : 0); };
+    x.onload = ()=>{ clearTimeout(timer); resolve({status:x.status, ok:x.status>=200 && x.status<300, text:x.responseText}); };
+    x.onerror = ()=>{ clearTimeout(timer); reject(new Error('אין תקשורת עם Google Drive - בדקו את החיבור לאינטרנט')); };
+    x.onabort = ()=>{ clearTimeout(timer); reject(new Error(stalled ? 'ההעברה ל-Drive נתקעה ולא התקדמה, ולכן הופסקה. יתבצע ניסיון נוסף' : 'ההעברה ל-Drive בוטלה')); };
+    arm(DRIVE_STALL_MS);
+    x.send(body);
+  });
+}
+/* same 401 handling as driveFetch */
+async function driveTransfer(url, options){
+  let res = await driveXhrOnce(url, options);
+  if(res.status === 401){
+    const authError = ()=>{ const err = new Error('החיבור ל-Google Drive פג ולא ניתן לחדש אותו אוטומטית'); err.auth = true; return err; };
+    if(driveAuthBroken){ throw authError(); }
+    try{ await requestFreshToken(20000); }
+    catch(e){ driveAuthBroken = true; throw authError(); }
+    res = await driveXhrOnce(url, options);
+  }
+  return res;
+}
+function driveJson(res){ try{ return JSON.parse(res.text) || {}; }catch(e){ return {}; } }
+function driveErrorText(json, fallback){
+  const m = (json && json.error && json.error.message) || '';
+  if(/storage quota/i.test(m)) return 'נגמר מקום האחסון בחשבון Google שבו נמצא הקובץ. יש לפנות מקום או להגדיל את האחסון';
+  return m || fallback;
+}
+function driveProgressText(label, loaded, total){
+  const mb = n=> (n/1048576).toFixed(1);
+  if(loaded < 0) return label + ' - ממתין לאישור מ-Drive...';
+  if(total > 0) return `${label} ${Math.min(100, Math.floor(loaded/total*100))}% (מתוך ${mb(total)}MB)`;
+  return `${label} (${mb(loaded)}MB)`;
+}
 async function driveSaveNow(){
   if(driveSaveInFlight){ driveSavePending = true; return; }
   driveSaveInFlight = true;
   const seqAtStart = driveSaveSeq;
   try{
-    const metaRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?fields=modifiedTime,headRevisionId`);
-    const meta = await metaRes.json();
-    if(!metaRes.ok) throw new Error(meta.error ? meta.error.message : 'שגיאה בבדיקת הקובץ');
+    const metaRes = await driveTransfer(`https://www.googleapis.com/drive/v3/files/${driveFileId}?fields=modifiedTime,headRevisionId`);
+    const meta = driveJson(metaRes);
+    if(!metaRes.ok) throw new Error(driveErrorText(meta, 'שגיאה בבדיקת הקובץ'));
 
     if(driveFileModifiedTime && driveVersion(meta) !== driveFileModifiedTime){
       /* Someone else saved since our last load/save - merge instead of blocking (01.10.2026:
          replaces the old "refresh and lose your edit" behaviour after a real collision). */
-      const contentRes = await driveFetch(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`);
+      const contentRes = await driveTransfer(`https://www.googleapis.com/drive/v3/files/${driveFileId}?alt=media`,
+        {onProgress:(l,n)=> setDriveStatus(driveProgressText('מוריד את הגרסה העדכנית...', l, n))});
       if(!contentRes.ok) throw new Error('שגיאה בקריאת הגרסה העדכנית מ-Drive לצורך מיזוג');
-      const remote = await contentRes.json();
+      const remote = JSON.parse(contentRes.text);
+      // The "newer version" may be our own upload whose answer got lost - then it, not the older snapshot, is the common ancestor
+      // (otherwise later edits would be reported as a conflict with ourselves)
+      if(unconfirmedUpload && contentRes.text === unconfirmedUpload) baseSnapshot = JSON.parse(unconfirmedUpload);
       const base = baseSnapshot || remote; // no base yet (shouldn't normally happen) -> remote-as-base means every local difference counts as "our change", nothing is lost
       normalizeLogsForMerge(remote.logs); normalizeLogsForMerge(base.logs); normalizeLogsForMerge(logs);
 
@@ -1026,15 +1081,21 @@ async function driveSaveNow(){
       }
     }
 
-    const putRes = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,headRevisionId`, {
+    const uploadBody = JSON.stringify(buildFullPayload());
+    unconfirmedUpload = uploadBody;
+    const putRes = await driveTransfer(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,headRevisionId`, {
       method:'PATCH',
       headers:{ 'Content-Type':'application/json' },
-      body: JSON.stringify(buildFullPayload())
+      body: uploadBody,
+      onProgress:(l,n)=> setDriveStatus(driveProgressText('שומר...', l, n))
     });
-    const putJson = await putRes.json();
-    if(!putRes.ok) throw new Error(putJson.error ? putJson.error.message : 'שגיאה בשמירה');
+    const putJson = driveJson(putRes);
+    if(!putRes.ok) throw new Error(driveErrorText(putJson, 'שגיאה בשמירה'));
+    unconfirmedUpload = null;
     driveFileModifiedTime = driveVersion(putJson);
-    baseSnapshot = snapshotPayload();
+    // exactly what reached Drive - NOT the current state, which may hold edits made while the upload was running; counting
+    // those as "already on Drive" could drop them in a later merge with another user's save
+    baseSnapshot = JSON.parse(uploadBody);
     if(driveSaveSeq === seqAtStart) driveDirty = false;   // nothing newer arrived while this write was in flight
     driveAuthBroken = false; hideDriveProblem();
     setDriveStatus('נשמר · ' + new Date().toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'}));
@@ -3776,18 +3837,8 @@ function renderDailyWorkRows(){
 
 /* ---- "קיזוזים מקבלן" (22.10.2026): a deduction from a contractor's account - e.g. equipment the company
    supplied, or work the company did on the contractor's behalf that he failed to do. Row:
-   {id, contractorId, crewId, reason (free text), amount (₪)}. The section ends with a per-contractor total. ---- */
+   {id, contractorId, crewId, reason (free text), amount (₪)}. Totals per contractor live only in the deductions report (01.12.2026). ---- */
 const fmtShekel = n => '₪ ' + (Math.round((Number(n)||0)*100)/100).toLocaleString('he-IL');
-function deductionsSummaryHtml(list){
-  const m = new Map();
-  (list||[]).forEach(d=>{ const a = Number(d.amount)||0; if(!d.contractorId && !a) return; m.set(d.contractorId||'', (m.get(d.contractorId||'')||0) + a); });
-  if(m.size===0) return '';
-  let total = 0;
-  const rows = [...m.entries()].map(([id,sum])=>{ total += sum; const c = id ? contractors.find(x=>x.id===id) : null; return `<tr><td>${esc(c?c.name:'ללא קבלן')}</td><td style="text-align:center;">${fmtShekel(sum)}</td></tr>`; }).join('');
-  return `<h3 style="margin-top:14px; font-size:13px;">סיכום קיזוזים לפי קבלן</h3>
-    <table class="log-table"><colgroup><col style="width:65%"><col style="width:35%"></colgroup><thead><tr><th>קבלן משנה</th><th>סה"כ לקיזוז</th></tr></thead>
-    <tbody>${rows}<tr style="font-weight:bold;"><td>סה"כ כל הקבלנים</td><td style="text-align:center;">${fmtShekel(total)}</td></tr></tbody></table>`;
-}
 function buildDeductionsHtml(log){
   const rows = (log.deductions||[]).filter(d=> d.contractorId || d.reason || d.amount);
   if(rows.length===0) return '';
@@ -3796,7 +3847,7 @@ function buildDeductionsHtml(log){
     const cr = d.crewId ? crews.find(x=>x.id===d.crewId) : null;
     return `<tr><td>${esc(c?c.name:'—')}</td><td>${esc(cr?cr.name:'')}</td><td style="white-space:pre-wrap;">${esc(d.reason||'')}</td><td style="text-align:center;">${d.amount!==''&&d.amount!=null?fmtShekel(d.amount):''}</td></tr>`;
   }).join('');
-  return `<table class="log-table"><colgroup><col style="width:24%"><col style="width:18%"><col style="width:40%"><col style="width:18%"></colgroup><thead><tr><th>קבלן משנה</th><th>קבוצה</th><th>סיבה להורדה</th><th>סכום להורדה (₪)</th></tr></thead><tbody>${trs}</tbody></table>${deductionsSummaryHtml(rows)}`;
+  return `<table class="log-table"><colgroup><col style="width:24%"><col style="width:18%"><col style="width:40%"><col style="width:18%"></colgroup><thead><tr><th>קבלן משנה</th><th>קבוצה</th><th>סיבה להורדה</th><th>סכום להורדה (₪)</th></tr></thead><tbody>${trs}</tbody></table>`;
 }
 function renderDeductionsRows(){
   const wrap = document.getElementById('deductionsRows');
@@ -3825,16 +3876,14 @@ function renderDeductionsRows(){
             <td><button class="btn danger small rm-btn" data-i="${i}">מחק</button></td>
           </tr>`).join('')}
       </tbody>
-    </table>
-    <div id="deductionsSummary">${deductionsSummaryHtml(draft.deductions)}</div>`;
-  const refreshSummary = ()=>{ const el = document.getElementById('deductionsSummary'); if(el) el.innerHTML = deductionsSummaryHtml(draft.deductions); };
+    </table>`;
   wrap.querySelectorAll('.ded_contractor').forEach(el=>el.onchange = e=>{ const i = +e.target.dataset.i; draft.deductions[i].contractorId = e.target.value; draft.deductions[i].crewId = ''; renderDeductionsRows(); scheduleAutosave(); });
   wrap.querySelectorAll('.ded_crew').forEach(el=>el.onchange = e=>{ draft.deductions[+e.target.dataset.i].crewId = e.target.value; scheduleAutosave(); });
   wrap.querySelectorAll('.ded_reason').forEach(el=>{
     autoGrowTextarea(el);
     el.oninput = e=>{ const i = +e.target.dataset.i; draft.deductions[i].reason = e.target.value; const mirror = e.target.parentElement.querySelector('.print-mirror'); if(mirror) mirror.textContent = e.target.value; autoGrowTextarea(e.target); scheduleAutosave(); };
   });
-  wrap.querySelectorAll('.ded_amount').forEach(el=>el.oninput = e=>{ draft.deductions[+e.target.dataset.i].amount = e.target.value; refreshSummary(); scheduleAutosave(); });
+  wrap.querySelectorAll('.ded_amount').forEach(el=>el.oninput = e=>{ draft.deductions[+e.target.dataset.i].amount = e.target.value; scheduleAutosave(); });
   wrap.querySelectorAll('.rm-btn').forEach(el=>el.onclick = e=>{ draft.deductions.splice(+e.target.dataset.i,1); renderDeductionsRows(); scheduleAutosave(); });
   initSearchableSelects(wrap);
 }
@@ -5250,6 +5299,7 @@ function renderReport(main){
         <option value="toolboxmatrix" ${selectedReportType==='toolboxmatrix'?'selected':''}>דוח מטריצת טולבוקס</option>
         <option value="workcards" ${selectedReportType==='workcards'?'selected':''}>דוח כרטיסי עבודה לקבלן</option>
         <option value="equipment" ${selectedReportType==='equipment'?'selected':''}>דוח נוכחות כלי צמ"ה</option>
+        <option value="deductions" ${selectedReportType==='deductions'?'selected':''}>דוח קיזוזים מקבלן</option>
         <option value="fulllogs" ${selectedReportType==='fulllogs'?'selected':''}>הדפסת יומנים מלאים לפי טווח</option>
       </select>
     </div>
@@ -5265,6 +5315,7 @@ function renderReport(main){
   else if(selectedReportType==='toolboxmatrix'){ renderToolboxMatrixReport(main); }
   else if(selectedReportType==='workcards'){ renderWorkCardsReport(main); }
   else if(selectedReportType==='equipment'){ renderEquipmentReport(main); }
+  else if(selectedReportType==='deductions'){ renderDeductionsReport(main); }
   else if(selectedReportType==='fulllogs'){ renderFullLogsReport(main); }
   else { renderAttendanceReport(main); }
 }
@@ -6074,6 +6125,110 @@ function renderEquipmentReport(main){
       <table style="max-width:420px;">
         <thead><tr><th>סוג הכלי</th><th>ימים בטווח</th><th>סה"כ יחידות (מצטבר)</th></tr></thead>
         <tbody>${summaryRows}</tbody>
+      </table>
+    `;
+  }
+}
+
+/* ---- Report 11 (01.12.2026): "דוח קיזוזים מקבלן" - the deduction rows of the daily logs by contractor, crew and date range,
+   with the per-contractor totals (which used to sit inside the daily log itself, where they said little: deductions of
+   several contractors rarely fall on the same day). ---- */
+function renderDeductionsReport(main){
+  const card = document.createElement('div');
+  card.className = 'card';
+  card.innerHTML = `
+    ${buildPrintHeader()}
+    <h2>דוח קיזוזים מקבלן</h2>
+    <div class="searchbar">
+      <div><label>פרויקט</label><select id="r11_project" class="searchable"><option value="">כל הפרויקטים</option>${projects.map(p=>`<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></div>
+      <div><label>קבלן משנה</label><select id="r11_contractor" class="searchable"><option value="">כל הקבלנים</option>${sortContractorsAlpha(contractors).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></div>
+      <div><label>קבוצה</label><select id="r11_crew" class="searchable">${reportCrewOptionsHtml('')}</select></div>
+      <div><label>מתאריך</label><input type="date" id="r11_from"></div>
+      <div><label>עד תאריך</label><input type="date" id="r11_to"></div>
+    </div>
+    <div class="row-actions">
+      <button class="btn" id="r11_go">הפק דוח</button>
+      <button class="btn secondary" id="r11_csv">ייצוא ל-Excel (CSV)</button>
+      <button class="btn secondary" id="r11_pdf">ייצוא ל-PDF (הדפסה)</button>
+    </div>
+    <div id="r11_title" style="margin-top:10px; font-weight:bold; color:var(--navy-dark); font-size:14px;"></div>
+    <div id="r11_table" style="margin-top:8px;"></div>
+    <div class="note no-print" style="margin-top:12px;">הקיזוזים שנרשמו ביומנים היומיים (סעיף "קיזוזים מקבלן"), לפי קבלן, קבוצה וטווח תאריכים, עם סיכום לכל קבלן. יומנים מבוטלים אינם נכללים.</div>
+  `;
+  main.appendChild(card);
+
+  const projEl = document.getElementById('r11_project');
+  const contractorEl = document.getElementById('r11_contractor');
+  const crewEl = document.getElementById('r11_crew');
+  contractorEl.onchange = ()=>{ crewEl.innerHTML = reportCrewOptionsHtml(contractorEl.value); };
+  let lastRows = [];
+  document.getElementById('r11_go').onclick = build;
+  document.getElementById('r11_pdf').onclick = ()=>{ build(); window.print(); };
+  document.getElementById('r11_csv').onclick = ()=>{
+    build();
+    if(!lastRows.length){ toast('אין נתונים לייצוא'); return; }
+    // a leading = + - @ would be run by Excel as a formula
+    const q = s=>{ let v = String(s==null?'':s); if(typeof s==='string' && /^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g,'""') + '"'; };
+    const csv = '\uFEFF' + 'תאריך,פרויקט,קבלן משנה,קבוצה,סיבה להורדה,סכום להורדה\n' +
+      lastRows.map(r=>[fmtDate(r.date), r.project, r.contractor, r.crew, r.reason, r.amount].map(q).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8;'}));
+    a.download = `דוח-קיזוזים-${todayStr()}.csv`;
+    a.click();
+  };
+  build();
+
+  function build(){
+    const pid = projEl.value, contractorId = contractorEl.value, crewId = crewEl.value;
+    const from = document.getElementById('r11_from').value, to = document.getElementById('r11_to').value;
+    const titleBox = document.getElementById('r11_title');
+    const box = document.getElementById('r11_table');
+    const rows = [];
+    logs.filter(l=>!l.deleted)
+      .filter(l=>!pid || l.projectId===pid)
+      .filter(l=>!from || l.date>=from)
+      .filter(l=>!to || l.date<=to)
+      .forEach(l=>{
+        const p = projects.find(x=>x.id===l.projectId);
+        (l.deductions||[]).forEach(d=>{
+          if(!(d.contractorId || d.reason || d.amount)) return;
+          if(contractorId && d.contractorId!==contractorId) return;
+          if(crewId && d.crewId!==crewId) return;
+          const c = d.contractorId ? contractors.find(x=>x.id===d.contractorId) : null;
+          const cr = d.crewId ? crews.find(x=>x.id===d.crewId) : null;
+          rows.push({date:l.date, project:p?p.name:'—', contractorId:d.contractorId||'', contractor:c?c.name:'', crew:cr?cr.name:'', reason:d.reason||'', amount:(d.amount===''||d.amount==null)?'':(Number(d.amount)||0)});
+        });
+      });
+    rows.sort((a,b)=> a.date.localeCompare(b.date) || a.contractor.localeCompare(b.contractor,'he'));
+    lastRows = rows;
+
+    const titleParts = [];
+    if(pid){ const p = projects.find(x=>x.id===pid); if(p) titleParts.push(p.name); }
+    if(contractorId){ const c = contractors.find(x=>x.id===contractorId); if(c) titleParts.push(c.name); }
+    if(crewId){ const cr = crews.find(x=>x.id===crewId); if(cr) titleParts.push(cr.name); }
+    if(from || to) titleParts.push(`${from?fmtDate(from):'—'} עד ${to?fmtDate(to):'—'}`);
+    titleBox.textContent = titleParts.length ? 'דוח קיזוזים מקבלן: ' + titleParts.join(' - ') : '';
+    if(rows.length===0){ box.innerHTML = '<div class="empty">לא נמצאו קיזוזים התואמים לסינון.</div>'; return; }
+
+    const showProject = !pid, showContractor = !contractorId, showCrew = !crewId;
+    const byContractor = new Map();
+    rows.forEach(r=>{
+      let s = byContractor.get(r.contractorId);
+      if(!s){ s = {name:r.contractor||'ללא קבלן', count:0, sum:0}; byContractor.set(r.contractorId, s); }
+      s.count++; s.sum += Number(r.amount)||0;
+    });
+    const sums = [...byContractor.values()].sort((a,b)=>a.name.localeCompare(b.name,'he'));
+    const total = sums.reduce((s,x)=>s+x.sum, 0);
+    box.innerHTML = `
+      <table>
+        <thead><tr><th>תאריך</th>${showProject?'<th>פרויקט</th>':''}${showContractor?'<th>קבלן משנה</th>':''}${showCrew?'<th>קבוצה</th>':''}<th>סיבה להורדה</th><th>סכום להורדה (₪)</th></tr></thead>
+        <tbody>${rows.map(r=>`<tr><td>${fmtDate(r.date)}</td>${showProject?`<td>${esc(r.project)}</td>`:''}${showContractor?`<td>${esc(r.contractor||'—')}</td>`:''}${showCrew?`<td>${esc(r.crew||'—')}</td>`:''}<td style="white-space:pre-wrap;">${esc(r.reason)}</td><td>${r.amount===''?'':fmtShekel(r.amount)}</td></tr>`).join('')}</tbody>
+      </table>
+      <h3 style="margin-top:16px;">סיכום קיזוזים לפי קבלן</h3>
+      <table style="max-width:520px;">
+        <thead><tr><th>קבלן משנה</th><th>מספר קיזוזים</th><th>סה"כ לקיזוז</th></tr></thead>
+        <tbody>${sums.map(s=>`<tr><td>${esc(s.name)}</td><td>${s.count}</td><td>${fmtShekel(s.sum)}</td></tr>`).join('')}
+        <tr style="font-weight:bold;"><td>סה"כ</td><td>${rows.length}</td><td>${fmtShekel(total)}</td></tr></tbody>
       </table>
     `;
   }
