@@ -915,10 +915,12 @@ async function driveSaveNow(){
       if(conflicts) toast(`מוזגו שינויים של משתמש אחר - ${conflicts} פריט/ים נערכו בו-זמנית (נשמרה הגרסה שלך)`);
       render();
     }
-    const putRes = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,headRevisionId`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(buildPayload())});
+    const uploadBody = JSON.stringify(buildPayload());
+    const putRes = await driveFetch(`https://www.googleapis.com/upload/drive/v3/files/${driveFileId}?uploadType=media&fields=modifiedTime,headRevisionId`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:uploadBody});
     const putJson = await putRes.json();
     if(!putRes.ok) throw new Error(putJson.error ? putJson.error.message : 'שגיאה בשמירה');
-    driveFileModifiedTime = driveVersion(putJson); baseSnapshot = snapshotPayload();
+    // base = exactly what reached Drive, not the current state (which may hold edits made while the upload was running)
+    driveFileModifiedTime = driveVersion(putJson); baseSnapshot = JSON.parse(uploadBody);
     if(driveSaveSeq === seqAtStart) driveDirty = false;
     driveAuthBroken = false; hideDriveProblem();
     setDriveStatus('נשמר · ' + new Date().toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'}));
