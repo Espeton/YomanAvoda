@@ -401,6 +401,13 @@
   .sec-add{display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; padding:0; border-radius:50%; border:1px solid var(--navy); background:#fff; color:var(--navy); font-size:19px; line-height:1; font-weight:bold; cursor:pointer; font-family:inherit;}
   .sec-add:hover{background:var(--navy); color:#fff;}
   .sec-bottom{margin:8px 0 4px;}
+  .past-day-banner{display:flex; flex-wrap:wrap; gap:8px; align-items:center; justify-content:space-between; background:#FEF3C7; border:2px solid #D97706; border-radius:10px; padding:10px 12px; margin-bottom:10px; color:#78350F;}
+  #pastEditBar{display:none; position:fixed; inset:0; z-index:2950; background:rgba(15,23,42,.72); align-items:center; justify-content:center; padding:16px;}
+  #pastEditBar .pe-box{background:#fff; border-top:6px solid #D97706; border-radius:12px; max-width:460px; width:100%; padding:20px 22px; text-align:center; box-shadow:0 12px 40px rgba(0,0,0,.4);}
+  #pastEditBar .pe-icon{font-size:38px; line-height:1;}
+  #pastEditBar h2{margin:6px 0 8px; font-size:20px; color:#92400E; border:none; padding:0;}
+  #pastEditBar .pe-actions{display:flex; flex-direction:column; gap:8px; margin-top:12px;}
+  #pastEditBar .pe-actions .btn{width:100%; font-size:15px;}
   .no-print .sec-bottom{display:none;}
   .searchbar{display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;}
   .searchbar > div{flex:1; min-width:150px;}
@@ -1281,7 +1288,7 @@ function initSearchableSelects(root){
   });
 }
 function fmtDate(d){ if(!d) return ''; const [y,m,day]=d.split('-'); return `${day}/${m}/${y}`; }
-function todayStr(){ return new Date().toISOString().slice(0,10); }
+function todayStr(){ const d = new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
 
 /* ===================== Historical site-manager lookup ===================== */
 function managerAtDate(projectId, date){
@@ -1632,6 +1639,7 @@ let editingDailyWorkContractorRows = new Set();
 function goToTab(tabId){
   if(activeTab==='dailylog' && draft){ flushAutosave(); }
   if(activeTab==='search' && tabId!=='search'){ selectedLogIds.clear(); }
+  if(tabId!=='dailylog'){ pastEditApproved = ''; hidePastEditQuestion(); }
   activeTab = tabId;
   editingProjectId = null;
   editingContractorId = null;
@@ -3109,6 +3117,99 @@ function flushAutosave(){
   }
 }
 
+/* ---- Old-log warning (01.12.2026): people opened an old log (often yesterday's, left open overnight) and typed today's
+   work into it. While the open log's date is before today, the FIRST attempt to change anything is stopped and has to be
+   confirmed. The approval lasts only while this log stays open. Viewing, printing and moving between logs stay free. ---- */
+let pastEditApproved = '';
+const pastKey = d => d.id + '|' + d.date;
+const isPastLog = d => !!(d && d.date && d.date < todayStr());
+function pastEditBlocked(){ return activeTab==='dailylog' && isPastLog(draft) && pastEditApproved!==pastKey(draft); }
+const PAST_FREE = '#logPrev,#logNext,#printLog,#saveLogPdf,#newLog,#pastDayBanner';
+function pastGuardControl(target){
+  const el = target && target.closest ? target.closest('input,textarea,select,button,label[for],.paste-zone,[contenteditable="true"]') : null;
+  if(!el || el.closest(PAST_FREE)) return null;
+  // on a log that was never saved, date / project can still be chosen freely (nothing to damage yet)
+  if(['d_date','d_project','d_subproject'].includes(el.id) && !logs.some(l=>l.id===draft.id)) return null;
+  return el;
+}
+function pastGuard(e){
+  if(!pastEditBlocked()) return;
+  const el = pastGuardControl(e.target);
+  const isDrop = e.type==='drop' || e.type==='paste';
+  if(!el && !isDrop) return;
+  if(e.type==='keydown'){
+    const k = e.key;
+    if(k==='Tab' || k==='Escape' || k==='Shift' || k==='Control' || k==='Alt' || k==='Meta' || /^F\d+$/.test(k)) return;
+    if((e.ctrlKey || e.metaKey) && !['v','x','z','y'].includes(String(k).toLowerCase())) return;
+  }
+  e.stopPropagation();
+  if(e.type!=='focusin') e.preventDefault();
+  if(e.type==='pointerdown' || e.type==='mousedown') return; // the click that follows opens the question (a touch scroll doesn't)
+  if(e.type==='focusin'){ if(!el.matches('input,textarea,select')) return; el.blur(); }
+  showPastEditQuestion(e.type==='input' || e.type==='change');
+}
+function wirePastGuard(root){
+  ['pointerdown','mousedown','click','keydown','beforeinput','paste','drop','input','change','focusin'].forEach(type=> root.addEventListener(type, pastGuard, true));
+}
+function hidePastEditQuestion(){ const q = document.getElementById('pastEditBar'); if(q) q.style.display = 'none'; }
+function showPastEditQuestion(restoreOnCancel){
+  let q = document.getElementById('pastEditBar');
+  if(q && q.style.display==='flex') return;
+  if(!q){
+    q = document.createElement('div'); q.id = 'pastEditBar'; q.className = 'no-print';
+    q.setAttribute('role','alertdialog'); q.setAttribute('aria-modal','true');
+    document.body.appendChild(q);
+  }
+  const asked = pastKey(draft);
+  q.innerHTML = `<div class="pe-box">
+      <div class="pe-icon">📅</div>
+      <h2>זה לא היומן של היום</h2>
+      <p>היומן הפתוח הוא מתאריך <b>${esc(fmtDate(draft.date))} (${esc(weekdayLabel(draft.date))})</b>.<br>היום <b>${esc(fmtDate(todayStr()))} (${esc(weekdayLabel(todayStr()))})</b>.</p>
+      <p>האם באמת נדרש שינוי ביומן הישן?</p>
+      <div class="pe-actions">
+        <button type="button" class="btn" id="pe_today">לא - עבור ליומן של היום</button>
+        <button type="button" class="btn secondary" id="pe_edit">כן, אני רוצה לשנות את היומן הישן</button>
+        <button type="button" class="btn secondary" id="pe_cancel">ביטול (צפייה בלבד)</button>
+      </div>
+    </div>`;
+  q.style.display = 'flex';
+  const cancel = ()=>{ hidePastEditQuestion(); if(restoreOnCancel) render(); };
+  document.getElementById('pe_today').onclick = ()=>{ hidePastEditQuestion(); goToTodayLog(); };
+  document.getElementById('pe_edit').onclick = ()=>{
+    hidePastEditQuestion();
+    if(draft && pastKey(draft)===asked){ pastEditApproved = asked; updatePastBanner(); toast('אפשר לערוך את היומן הישן - לחצו שוב על השדה'); }
+  };
+  document.getElementById('pe_cancel').onclick = cancel;
+  q.onkeydown = e=>{ if(e.key==='Escape') cancel(); };
+  document.getElementById('pe_today').focus();
+}
+/* today's log of the same project + sub-project: the existing one, or a new one */
+function goToTodayLog(){
+  flushAutosave();
+  const pid = draft.projectId, spid = draft.subProjectId || '';
+  const existing = pid ? findConflictingLog(pid, spid, todayStr(), null) : null;
+  if(existing) draft = JSON.parse(JSON.stringify(existing));
+  else {
+    draft = newDraft();
+    if(pid){ draft.projectId = pid; draft.subProjectId = spid; updateSiteManagerForDraft(); }
+  }
+  pastEditApproved = ''; activeLogMergeConflicts = null;
+  editingExecContractorRows.clear(); editingPlanContractorRows.clear(); editingExcContractorRows.clear(); editingDailyWorkContractorRows.clear();
+  activeTab = 'dailylog'; renderNav(); render(); window.scrollTo(0,0);
+}
+function updatePastBanner(){
+  const b = document.getElementById('pastDayBanner');
+  if(!b) return;
+  if(!isPastLog(draft)){ b.style.display = 'none'; b.innerHTML = ''; return; }
+  const state = pastEditApproved===pastKey(draft) ? 'אושרה עריכה של היומן הישן' : 'שינוי יידרש לאישור';
+  const html = `<div>⚠ <b>יומן מיום שעבר: ${esc(fmtDate(draft.date))} (${esc(weekdayLabel(draft.date))})</b> - לא של היום · ${state}</div><button type="button" class="btn small" id="pastGoToday">עבור ליומן של היום</button>`;
+  b.style.display = 'flex';
+  if(b.dataset.html !== html){ b.dataset.html = html; b.innerHTML = html; document.getElementById('pastGoToday').onclick = goToTodayLog; }
+}
+// the day can change while the page stays open
+setInterval(updatePastBanner, 60000);
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) updatePastBanner(); });
+
 function renderDailyLog(main, loadId){
   const isLoadingExisting = !!loadId;
   if(loadId){ draft = JSON.parse(JSON.stringify(logs.find(l=>l.id===loadId))); editingExecContractorRows.clear(); editingPlanContractorRows.clear(); editingExcContractorRows.clear(); editingDailyWorkContractorRows.clear(); activeLogMergeConflicts = null; }
@@ -3135,6 +3236,8 @@ function renderDailyLog(main, loadId){
   if(typeof draft.notes !== 'string') draft.notes = '';
   if(!Array.isArray(draft.notesPhotos)) draft.notesPhotos = [];
   if(!Array.isArray(draft.deductions)) draft.deductions = [];
+  if(loadId || (pastEditApproved && pastEditApproved!==pastKey(draft))) pastEditApproved = '';
+  hidePastEditQuestion();
   if(!isLoadingExisting && draft.projectId && !draft.siteManagerAtDate){
     updateSiteManagerForDraft();
   }
@@ -3154,6 +3257,7 @@ function renderDailyLog(main, loadId){
   card.innerHTML = `
     ${buildCompanyInfoLine()}
     ${buildConflictPanelHtml(activeLogMergeConflicts)}
+    <div class="past-day-banner no-print" id="pastDayBanner" style="display:none;"></div>
     <div class="no-print" style="display:flex; justify-content:space-between; gap:8px; margin-bottom:8px;">
       <button type="button" class="btn secondary small" id="logPrev" ${prevLog?'':'disabled'} title="${prevLog?'היומן הקודם: '+esc(fmtDate(prevLog.date)):'אין יומן קודם'}">→ היומן הקודם${prevLog?' ('+esc(fmtDate(prevLog.date))+')':''}</button>
       <button type="button" class="btn secondary small" id="logNext" ${nextLog?'':'disabled'} title="${nextLog?'היומן הבא: '+esc(fmtDate(nextLog.date)):'אין יומן הבא'}">${nextLog?'('+esc(fmtDate(nextLog.date))+') ':''}היומן הבא ←</button>
@@ -3283,6 +3387,8 @@ function renderDailyLog(main, loadId){
     <div class="hint" id="autosaveStatus">${savedAlready?'נשמר':'טיוטה חדשה - טרם נשמרה'}</div>
   `;
   main.appendChild(card);
+  wirePastGuard(card);
+  updatePastBanner();
   wireConflictPanel(card);
 
   document.getElementById('d_project').onchange = e=>{
@@ -7074,10 +7180,9 @@ async function driveFetch(url, options={}){
 let dpDismissedUntil = 0;
 function showDriveProblem(kind, message){
   // 06.10.2026: a modal dialog (centered, blocks the page behind it), not a bar - a bar was too easy
-  // to miss while someone is busy typing. Auth problems can't be dismissed (nothing is being saved
-  // until the user re-signs in); other errors can be closed and then stay quiet for 5 minutes
-  // (the 45s auto-retry keeps trying meanwhile).
-  if(kind!=='auth' && Date.now() < dpDismissedUntil) return;
+  // to miss while someone is busy typing. Either window can be postponed for 5 minutes (snoozeDriveProblem).
+  dpLatest = {kind, message};
+  if(Date.now() < dpDismissedUntil) return;
   let bar = document.getElementById('driveProblemBar');
   if(!bar){
     bar = document.createElement('div');
@@ -7093,18 +7198,18 @@ function showDriveProblem(kind, message){
       <div class="dp-icon">⚠</div>
       <h2>${kind==='auth' ? 'נדרש חיבור מחדש ל-Google Drive' : 'השמירה ל-Drive נכשלה'}</h2>
       <p class="dp-msg">${esc(message)}</p>
-      <p class="dp-warn">השינויים האחרונים עדיין <b>לא נשמרו</b>. אל תסגור ואל תרענן את הדף לפני שהשמירה מצליחה.</p>
+      <p class="dp-warn">השינויים האחרונים עדיין <b>לא נשמרו</b>. אפשר להמשיך לעבוד: בינתיים הם נמצאים <b>רק בדף הזה</b>, ו${kind==='auth'?'יעלו ל-Drive אחרי התחברות מחדש':'יעלו ל-Drive כשהתקשורת תחזור'}. אל תסגרו ואל תרעננו את הדף לפני כן.</p>
       <div class="dp-actions">
         <button type="button" class="btn" id="dpFix">${kind==='auth' ? 'התחבר מחדש ושמור' : 'נסה לשמור שוב'}</button>
         <button type="button" class="btn secondary" id="dpBackup">הורד גיבוי של מה שבמסך</button>
-        ${kind==='auth' ? '' : '<button type="button" class="btn secondary" id="dpClose">סגור (ינסה שוב ברקע)</button>'}
+        <button type="button" class="btn secondary" id="dpClose">המשך לעבוד אופליין - להזכיר בעוד 5 דקות</button>
       </div>
     </div>`;
   bar.style.display = 'flex';
+  const ob = document.getElementById('offlineBadge'); if(ob) ob.style.display = 'none';
   if(!document.title.startsWith('⚠')) document.title = '⚠ ' + document.title;
   document.getElementById('dpBackup').onclick = downloadUnsavedBackup;
-  const closeBtn = document.getElementById('dpClose');
-  if(closeBtn) closeBtn.onclick = ()=>{ dpDismissedUntil = Date.now() + 5*60*1000; hideDriveProblem(); };
+  document.getElementById('dpClose').onclick = snoozeDriveProblem;
   document.getElementById('dpFix').onclick = ()=>{
     if(kind==='auth'){
       // called straight from the click, so the popup counts as user-initiated and isn't blocked
@@ -7128,9 +7233,34 @@ function showDriveProblem(kind, message){
   document.getElementById('dpFix').focus();
 }
 function hideDriveProblem(){
+  clearTimeout(dpSnoozeTimer); dpDismissedUntil = 0;
+  const badge = document.getElementById('offlineBadge'); if(badge) badge.style.display = 'none';
   const bar = document.getElementById('driveProblemBar'); if(bar) bar.style.display = 'none';
   if(document.title.startsWith('⚠ ')) document.title = document.title.slice(2);
 }
+/* "Continue offline" (01.12.2026): either problem window can be put off for 5 minutes. Meanwhile a small red badge stays on
+   screen, and the window comes back when the time is up if something is still unsaved (or the sign-in is still broken). */
+const DP_SNOOZE_MS = 5*60*1000;
+let dpLatest = null, dpSnoozeTimer = null;
+function snoozeDriveProblem(){
+  hideDriveProblem();
+  dpDismissedUntil = Date.now() + DP_SNOOZE_MS;
+  let badge = document.getElementById('offlineBadge');
+  if(!badge){
+    badge = document.createElement('button'); badge.type = 'button'; badge.id = 'offlineBadge'; badge.className = 'no-print';
+    badge.style.cssText = 'position:fixed; bottom:14px; left:14px; z-index:2900; max-width:calc(100vw - 28px); background:#B91C1C; color:#fff; border:0; border-radius:999px; padding:10px 16px; font:inherit; font-weight:bold; box-shadow:0 4px 14px rgba(0,0,0,.35); cursor:pointer;';
+    document.body.appendChild(badge);
+  }
+  badge.textContent = '⚠ עובדים בלי שמירה ל-Drive - לחצו לפרטים';
+  badge.style.display = '';
+  badge.onclick = ()=>{ dpDismissedUntil = 0; if(dpLatest) showDriveProblem(dpLatest.kind, dpLatest.message); };
+  dpSnoozeTimer = setTimeout(()=>{
+    dpDismissedUntil = 0;
+    if((driveDirty || driveAuthBroken) && dpLatest) showDriveProblem(dpLatest.kind, dpLatest.message); else hideDriveProblem();
+  }, DP_SNOOZE_MS);
+}
+/* the connection came back - save right away instead of waiting for the next retry */
+window.addEventListener('online', ()=>{ if(driveDirty && !driveSaveInFlight && !driveAuthBroken && driveFileId) saveAll(); });
 /* ===================== Planning reminders (10.11.2026) =====================
    A "תכנון" row with the 🔔 box ticked pops a reminder window twice: at 17:30 on the log's own date, and once more the next
    day from 08:00 (when the app is open - a web page can't wake itself up). When the app is only opened after 08:00 the next day,

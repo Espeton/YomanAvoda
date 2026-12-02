@@ -1394,7 +1394,8 @@ async function driveSaveNow(){
     setDriveStatus('נשמר · ' + new Date().toLocaleTimeString('he-IL',{hour:'2-digit',minute:'2-digit'}));
   }catch(e){
     setDriveStatus('⚠ שגיאת שמירה: ' + e.message);
-    showDriveProblem(e.auth ? 'auth' : 'error', e.auth ? e.message : ('שגיאת שמירה ל-Drive: ' + e.message));
+    const why = /failed to fetch|networkerror|load failed/i.test(e.message) ? 'אין תקשורת עם Google Drive - בדקו את החיבור לאינטרנט' : e.message;
+    showDriveProblem(e.auth ? 'auth' : 'error', e.auth ? e.message : ('שגיאת שמירה ל-Drive: ' + why));
   }finally{
     driveSaveInFlight = false;
     if(driveSavePending){ driveSavePending = false; driveSaveNow(); }
@@ -1439,18 +1440,20 @@ async function driveFetch(url, options={}){
 }
 let dpDismissedUntil = 0;
 function showDriveProblem(kind, message){
-  if(kind!=='auth' && Date.now() < dpDismissedUntil) return;
+  dpLatest = {kind, message};
+  if(Date.now() < dpDismissedUntil) return;
   let bar = document.getElementById('driveProblemBar');
   if(!bar){ bar = document.createElement('div'); bar.id = 'driveProblemBar'; bar.className = 'no-print'; document.body.appendChild(bar); }
   if(bar.style.display==='flex' && bar.dataset.kind===kind) return;
   bar.dataset.kind = kind;
   bar.innerHTML = `<div class="dp-box"><div class="dp-icon">⚠</div><h2>${kind==='auth'?'נדרש חיבור מחדש ל-Google Drive':'השמירה ל-Drive נכשלה'}</h2><p>${esc(message)}</p>
-    <p class="dp-warn">השינויים האחרונים עדיין <b>לא נשמרו</b>. אל תסגור ואל תרענן את הדף לפני שהשמירה מצליחה.</p>
-    <div class="dp-actions"><button type="button" class="btn" id="dpFix">${kind==='auth'?'התחבר מחדש ושמור':'נסה לשמור שוב'}</button><button type="button" class="btn secondary" id="dpBackup">הורד גיבוי של מה שבמסך</button>${kind==='auth'?'':'<button type="button" class="btn secondary" id="dpClose">סגור (ינסה שוב ברקע)</button>'}</div></div>`;
+    <p class="dp-warn">השינויים האחרונים עדיין <b>לא נשמרו</b>. אפשר להמשיך לעבוד: בינתיים הם נמצאים <b>רק בדף הזה</b>, ו${kind==='auth'?'יעלו ל-Drive אחרי התחברות מחדש':'יעלו ל-Drive כשהתקשורת תחזור'}. אל תסגרו ואל תרעננו את הדף לפני כן.</p>
+    <div class="dp-actions"><button type="button" class="btn" id="dpFix">${kind==='auth'?'התחבר מחדש ושמור':'נסה לשמור שוב'}</button><button type="button" class="btn secondary" id="dpBackup">הורד גיבוי של מה שבמסך</button><button type="button" class="btn secondary" id="dpClose">המשך לעבוד אופליין - להזכיר בעוד 5 דקות</button></div></div>`;
   bar.style.display = 'flex';
+  const ob = document.getElementById('offlineBadge'); if(ob) ob.style.display = 'none';
   if(!document.title.startsWith('⚠')) document.title = '⚠ ' + document.title;
   document.getElementById('dpBackup').onclick = ()=>{ const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(buildPayload())],{type:'application/json'})); a.download = `גיבוי-לא-שמור-${todayStr()}.json`; a.click(); };
-  const cb = document.getElementById('dpClose'); if(cb) cb.onclick = ()=>{ dpDismissedUntil = Date.now()+5*60*1000; hideDriveProblem(); };
+  document.getElementById('dpClose').onclick = snoozeDriveProblem;
   document.getElementById('dpFix').onclick = ()=>{
     if(kind==='auth'){
       const fb = document.getElementById('dpFix'); fb.disabled = true; fb.textContent = 'ממתין לחלון ההתחברות של Google...';
@@ -1458,7 +1461,35 @@ function showDriveProblem(kind, message){
     } else { hideDriveProblem(); saveAll(); }
   };
 }
-function hideDriveProblem(){ const bar = document.getElementById('driveProblemBar'); if(bar) bar.style.display = 'none'; if(document.title.startsWith('⚠ ')) document.title = document.title.slice(2); }
+function hideDriveProblem(){
+  clearTimeout(dpSnoozeTimer); dpDismissedUntil = 0;
+  const badge = document.getElementById('offlineBadge'); if(badge) badge.style.display = 'none';
+  const bar = document.getElementById('driveProblemBar'); if(bar) bar.style.display = 'none';
+  if(document.title.startsWith('⚠ ')) document.title = document.title.slice(2);
+}
+/* "Continue offline" (01.12.2026): either problem window can be put off for 5 minutes. Meanwhile a small red badge stays on
+   screen, and the window comes back when the time is up if something is still unsaved (or the sign-in is still broken). */
+const DP_SNOOZE_MS = 5*60*1000;
+let dpLatest = null, dpSnoozeTimer = null;
+function snoozeDriveProblem(){
+  hideDriveProblem();
+  dpDismissedUntil = Date.now() + DP_SNOOZE_MS;
+  let badge = document.getElementById('offlineBadge');
+  if(!badge){
+    badge = document.createElement('button'); badge.type = 'button'; badge.id = 'offlineBadge'; badge.className = 'no-print';
+    badge.style.cssText = 'position:fixed; bottom:14px; left:14px; z-index:2900; max-width:calc(100vw - 28px); background:#B91C1C; color:#fff; border:0; border-radius:999px; padding:10px 16px; font:inherit; font-weight:bold; box-shadow:0 4px 14px rgba(0,0,0,.35); cursor:pointer;';
+    document.body.appendChild(badge);
+  }
+  badge.textContent = '⚠ עובדים בלי שמירה ל-Drive - לחצו לפרטים';
+  badge.style.display = '';
+  badge.onclick = ()=>{ dpDismissedUntil = 0; if(dpLatest) showDriveProblem(dpLatest.kind, dpLatest.message); };
+  dpSnoozeTimer = setTimeout(()=>{
+    dpDismissedUntil = 0;
+    if((driveDirty || driveAuthBroken) && dpLatest) showDriveProblem(dpLatest.kind, dpLatest.message); else hideDriveProblem();
+  }, DP_SNOOZE_MS);
+}
+/* the connection came back - save right away instead of waiting for the next retry */
+window.addEventListener('online', ()=>{ if(driveDirty && !driveSaveInFlight && !driveAuthBroken && driveFileId) saveAll(); });
 window.addEventListener('beforeunload', e=>{ if(driveDirty){ e.preventDefault(); e.returnValue = ''; return ''; } });
 setInterval(()=>{ if(driveDirty && !driveSaveInFlight && !driveAuthBroken && !tokenRefreshPromise && driveFileId) saveAll(); }, 45000);
 
