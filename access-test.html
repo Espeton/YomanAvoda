@@ -45,6 +45,12 @@
       </div>
     </div>
     <div class="card">
+      <h2>שלב 1ב (מנהל): בדיקת תיקייה (אחרי שלב 1)</h2>
+      <div class="info">יוצר תיקייה עם שני קבצים בתוכה ומשתף אותה עם המייל שלמעלה. בודק אם משתמש שבוחר רק את התיקייה מקבל גישה גם לקבצים שבתוכה. אחר כך העתק שוב את הקישור (הוא מתעדכן).</div>
+      <button id="createDir" disabled>צור תיקיית בדיקה ושתף</button>
+      <div id="dirRes" class="res"></div>
+    </div>
+    <div class="card">
       <h2>שלב 3 (מנהל): הוספת תוכן חדש</h2>
       <div class="info">אחרי שהמשתמש הנוסף סיים את שלב 2. זה מדמה תמונה שנוספת אחרי שהוא כבר בחר את הקבצים. אחרי שלב 4 לחץ כאן שוב כדי לראות גם את תוצאותיו.</div>
       <button id="addLater" disabled>הוסף תוכן חדש והצג את התוצאות שלו</button>
@@ -64,6 +70,12 @@
       <div>לחץ על הכפתור. בחלון שייפתח <b>סמן את שלושת הקבצים "בדיקת-גישה-מחסן"</b> יחד (במחשב: Ctrl ולחיצה על כל אחד) ולחץ "בחירה". <b>אל תבחר</b> את הקובץ "בדיקת-גישה-ביקורת".</div>
       <button id="pick" disabled>בחר את הקבצים</button>
       <div id="pickRes" class="res"></div>
+    </div>
+    <div id="dirCard" class="card hidden">
+      <h2>שלב 5: בחירת תיקייה (במקום קבצים בודדים)</h2>
+      <div>לחץ על הכפתור ובחר <b>את התיקייה "בדיקת-גישה-תיקייה"</b> (תיקייה אחת, לא קבצים). אפשר גם מהטלפון.</div>
+      <button id="pickDir" disabled>בחר את התיקייה</button>
+      <div id="pickDirRes" class="res"></div>
     </div>
     <div class="card">
       <h2>שלב 4: בדיקה חוזרת בלי בחירה</h2>
@@ -91,6 +103,8 @@ const params = new URLSearchParams(location.hash.slice(1));
 const validId = s => /^[\w-]{5,120}$/.test(s);
 const guestFiles = (params.get('files')||'').split(',').filter(validId);
 const guestControl = validId(params.get('ctrl')||'') ? params.get('ctrl') : '';
+const guestDir = validId(params.get('dir')||'') ? params.get('dir') : '';
+const guestKids = (params.get('kids')||'').split(',').filter(validId);
 const isGuest = guestFiles.length === 3 && !!guestControl;
 
 function log(box, text, cls){ const d = document.createElement('div'); if(cls) d.className = cls; d.textContent = text; $(box).appendChild(d); }
@@ -114,9 +128,9 @@ async function writeFile(id, data){
   const res = await api(`${UPLOAD}/${id}?uploadType=media`, {method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)});
   if(!res.ok) throw new Error(await errorText(res));
 }
-async function createFile(name, data){
+async function createFile(name, data, parent){
   const boundary = 'accesstest' + Date.now();
-  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({name, mimeType:'application/json'})}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(data)}\r\n--${boundary}--`;
+  const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(Object.assign({name, mimeType:'application/json'}, parent ? {parents:[parent]} : {}))}\r\n--${boundary}\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(data)}\r\n--${boundary}--`;
   const res = await api(`${UPLOAD}?uploadType=multipart&fields=id`, {method:'POST', headers:{'Content-Type':'multipart/related; boundary='+boundary}, body});
   if(!res.ok) throw new Error(await errorText(res));
   return (await res.json()).id;
@@ -133,8 +147,8 @@ function onToken(resp){
   if(!resp || !resp.access_token){ $('who').textContent = 'ההתחברות לא הושלמה.'; return; }
   token = resp.access_token;
   api('https://www.googleapis.com/oauth2/v3/userinfo').then(r=>r.json()).then(u=>{ $('who').textContent = 'מחובר: ' + (u.email||''); }).catch(()=>{ $('who').textContent = 'מחובר.'; });
-  if(isGuest){ $('pick').disabled = false; $('recheck').disabled = false; }
-  else { $('create').disabled = false; const has = !!loadSaved(); $('addLater').disabled = !has; $('cleanup').disabled = !has; }
+  if(isGuest){ $('pick').disabled = false; $('recheck').disabled = false; $('pickDir').disabled = false; }
+  else { $('create').disabled = false; $('createDir').disabled = !loadSaved(); const has = !!loadSaved(); $('addLater').disabled = !has; $('cleanup').disabled = !has; }
 }
 $('signIn').onclick = ()=>{
   if(typeof google === 'undefined' || !google.accounts){ $('who').textContent = 'רכיב ההתחברות של Google עוד לא נטען. נסה שוב בעוד רגע.'; return; }
@@ -144,7 +158,7 @@ $('signIn').onclick = ()=>{
 
 /* ---------- admin ---------- */
 function showLink(saved){
-  $('link').value = location.href.split('#')[0] + '#files=' + saved.files.join(',') + '&ctrl=' + saved.control;
+  $('link').value = location.href.split('#')[0] + '#files=' + saved.files.join(',') + '&ctrl=' + saved.control + (saved.dir ? '&dir=' + saved.dir + '&kids=' + saved.kids.join(',') : '');
   $('linkBox').classList.remove('hidden');
 }
 $('copy').onclick = ()=>{ $('link').select(); navigator.clipboard.writeText($('link').value).catch(()=>document.execCommand('copy')); };
@@ -165,6 +179,25 @@ $('create').onclick = ()=> run($('create'), 'createRes', async ()=>{
   const saved = {files:ids.slice(0,3), control:ids[3]};
   storeSaved(saved); showLink(saved);
   $('addLater').disabled = false; $('cleanup').disabled = false;
+});
+$('createDir').onclick = ()=> run($('createDir'), 'dirRes', async ()=>{
+  clearBox('dirRes');
+  const saved = loadSaved(); const email = $('email').value.trim();
+  if(!saved){ log('dirRes', 'בצע קודם את שלב 1.', 'bad'); return; }
+  if(saved.dir){ log('dirRes', 'תיקיית הבדיקה כבר קיימת. העתק את הקישור למעלה.', 'info'); showLink(saved); return; }
+  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){ log('dirRes', 'נא להזין את המייל של המשתמש הנוסף בשלב 1.', 'bad'); return; }
+  const mk = await api(`${API}?fields=id`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:PREFIX+'-תיקייה', mimeType:'application/vnd.google-apps.folder'})});
+  if(!mk.ok) throw new Error(await errorText(mk));
+  saved.dir = (await mk.json()).id; saved.kids = []; storeSaved(saved);
+  log('dirRes', '✔ נוצרה תיקייה', 'ok');
+  for(const n of [1,2]){
+    const name = `${PREFIX}-תיקייה-קובץ-${n}.json`;
+    saved.kids.push(await createFile(name, {test:true, name}, saved.dir)); storeSaved(saved);
+    log('dirRes', '✔ נוצר בתוך התיקייה: ' + name, 'ok');
+  }
+  const p = await api(`${API}/${saved.dir}/permissions?sendNotificationEmail=false`, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({role:'writer', type:'user', emailAddress:email})});
+  if(!p.ok) throw new Error('השיתוף נכשל: ' + await errorText(p));
+  log('dirRes', '✔ התיקייה שותפה. העתק את הקישור המעודכן ושלח.', 'ok'); showLink(saved);
 });
 $('addLater').onclick = ()=> run($('addLater'), 'addRes', async ()=>{
   clearBox('addRes');
@@ -191,7 +224,7 @@ $('cleanup').onclick = ()=> run($('cleanup'), 'cleanRes', async ()=>{
   if(!saved){ log('cleanRes', 'אין קבצי בדיקה לניקוי.', 'info'); return; }
   if(!confirm('להעביר את קבצי הבדיקה לאשפה של Drive?')) return;
   let failed = 0;
-  for(const id of saved.files.concat(saved.control).filter(Boolean)){
+  for(const id of saved.files.concat(saved.control, saved.kids||[], saved.dir||[]).filter(Boolean)){
     const m = await api(`${API}/${id}?fields=name,trashed`);
     if(m.status === 404) continue;
     const meta = m.ok ? await m.json() : null;
@@ -218,13 +251,17 @@ async function saveReport(title, lines){
   return true;
 }
 function showLines(box, lines){ lines.forEach(l=> log(box, (l.ok?'✔ ':'✘ ') + l.text, l.ok?'ok':'bad')); }
-function openPicker(){
+function openPicker(folder){
   return new Promise((resolve, reject)=>{
     const go = ()=> gapi.load('picker', ()=>{
-      const view = new google.picker.DocsView(google.picker.ViewId.DOCS).setOwnedByMe(false).setIncludeFolders(false).setLabel('שותף איתי');
+      const view = folder
+        ? new google.picker.DocsView(google.picker.ViewId.FOLDERS).setOwnedByMe(false).setIncludeFolders(true).setSelectFolderEnabled(true).setLabel('שותף איתי')
+        : new google.picker.DocsView(google.picker.ViewId.DOCS).setOwnedByMe(false).setIncludeFolders(false).setLabel('שותף איתי');
       view.setQuery(PREFIX);
-      new google.picker.PickerBuilder().setOAuthToken(token).setDeveloperKey(PICKER_API_KEY).setAppId(PICKER_APP_ID)
-        .addView(view).enableFeature(google.picker.Feature.MULTISELECT_ENABLED).setLocale('iw').setTitle('סמן את שלושת קבצי המחסן')
+      const b = new google.picker.PickerBuilder().setOAuthToken(token).setDeveloperKey(PICKER_API_KEY).setAppId(PICKER_APP_ID)
+        .addView(view).setLocale('iw').setTitle(folder ? 'בחר את תיקיית הבדיקה' : 'סמן את שלושת קבצי המחסן');
+      if(!folder) b.enableFeature(google.picker.Feature.MULTISELECT_ENABLED);
+      b
         .setCallback(d=>{ if(d.action==='picked') resolve(d.docs); else if(d.action==='cancel') resolve(null); }).build().setVisible(true);
     });
     if(window.gapi && gapi.load) return go();
@@ -232,6 +269,26 @@ function openPicker(){
     document.head.appendChild(s);
   });
 }
+$('pickDir').onclick = ()=> run($('pickDir'), 'pickDirRes', async ()=>{
+  clearBox('pickDirRes');
+  const readKids = async ()=>{ const r = []; for(const id of guestKids) r.push(await readFile(id)); return r; };
+  const before = (await readKids()).filter(k=>k.ok).length;
+  const docs = await openPicker(true);
+  if(!docs){ log('pickDirRes', 'הבחירה בוטלה.', 'info'); return; }
+  const meta = await api(`${API}/${guestDir}?fields=id,name,mimeType`);
+  const list = await api(`${API}?q=${encodeURIComponent(`'${guestDir}' in parents and trashed=false`)}&fields=files(id,name)`);
+  const listed = list.ok ? ((await list.json()).files||[]).length : -1;
+  const kids = await readKids(); const opened = kids.filter(k=>k.ok).length;
+  const lines = [
+    {ok:true, text:`נבחרו ${docs.length} פריטים. לפני הבחירה ${before} מתוך ${guestKids.length} קבצי התיקייה היו נגישים`},
+    {ok: meta.ok, text: meta.ok ? 'התיקייה עצמה נגישה' : 'התיקייה עצמה לא נגישה'},
+    {ok: listed>0, text: listed>=0 ? `רשימת הקבצים בתיקייה: ${listed} קבצים` : 'רשימת הקבצים בתיקייה לא נגישה'},
+    {ok: opened===guestKids.length, text:`קריאת הקבצים שבתוך התיקייה: ${opened} מתוך ${guestKids.length} נפתחו`}
+  ];
+  showLines('pickDirRes', lines);
+  log('pickDirRes', opened===guestKids.length ? '✅ בחירת התיקייה פותחת גם את הקבצים שבתוכה' : 'ℹ בחירת התיקייה לא פותחת את הקבצים שבתוכה. שלח צילום מסך למנהל.', 'verdict');
+  await saveReport('שלב 5 - תיקייה', lines).catch(()=>{});
+});
 $('pick').onclick = ()=> run($('pick'), 'pickRes', async ()=>{
   clearBox('pickRes');
   const before = await checkAll();
@@ -271,6 +328,7 @@ $('recheck').onclick = ()=> run($('recheck'), 'recheckRes', async ()=>{
 
 /* ---------- start ---------- */
 $(isGuest ? 'guest' : 'admin').classList.remove('hidden');
+if(isGuest && guestDir && guestKids.length) $('dirCard').classList.remove('hidden');
 if(!isGuest && location.hash.length > 1) $('who').textContent = 'הקישור לא שלם. בקש מהמנהל לשלוח אותו שוב.';
 if(!isGuest && loadSaved() && loadSaved().control) showLink(loadSaved());
 </script>
