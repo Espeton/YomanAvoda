@@ -1742,24 +1742,13 @@ function renderHome(main){
           <span class="home-tile-desc">${esc(t.desc)}</span>
         </button>
       `).join('')}
-      <button type="button" class="home-tile" id="homeTrackingTile">
-        <span class="home-tile-icon">📐</span>
-        <span class="home-tile-label">מעקב ביצוע</span>
-        <span class="home-tile-desc">אפליקציה נפרדת - נפתחת בלשונית חדשה</span>
-      </button>
-      <button type="button" class="home-tile" id="homeBillTile">
-        <span class="home-tile-icon">🧾</span>
-        <span class="home-tile-label">חשבון חלקי</span>
-        <span class="home-tile-desc">חשבונות חלקיים לקבלנים לפי כתב כמויות - נפתח בלשונית חדשה</span>
-      </button>
+
     </div>
   `;
   main.appendChild(card);
   card.querySelectorAll('.home-tile[data-tab]').forEach(btn=>{
     btn.onclick = ()=> goToTab(btn.dataset.tab);
   });
-  card.querySelector('#homeTrackingTile').onclick = ()=> window.open('tracking/', '_blank');
-  card.querySelector('#homeBillTile').onclick = ()=> window.open('bill/', '_blank');
 }
 
 /* ===================== REQ-001/003: Projects ===================== */
@@ -7341,13 +7330,21 @@ function checkPlanReminders(){
 /* Ctrl+S / Cmd+S (10.11.2026): in the browser it saves a copy of the whole page (= the application) to the computer. Here it means "save my
    work" instead - the open daily log if there is one, otherwise a straight flush to Drive. This only stops the casual keystroke; the browser
    menu ("Save page as...") and "view source" can't be blocked by a web page. */
-document.addEventListener('keydown', e=>{
-  if((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code==='KeyS' || String(e.key).toLowerCase()==='s')){
+window.addEventListener('keydown', e=>{
+  if(!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const k = String(e.key).toLowerCase();
+  if(e.code==='KeyS' || k==='s'){
     e.preventDefault();
+    if(e.shiftKey || e.repeat) return;
     const saveLogBtn = document.getElementById('saveLog');
     if(saveLogBtn && saveLogBtn.offsetParent) saveLogBtn.click(); else flushSave();
   }
-});
+  else if(e.code==='KeyU' || k==='u') e.preventDefault();   // "view source"
+}, true);   // capture phase: runs before any other handler on the page, so nothing can swallow it first
+/* Right-click menu (01.12.2026): its "Save as..." / "View page source" / "Save image as..." entries are another way to take a copy of the page.
+   Left alone inside text fields, so cut / copy / paste there still work. */
+document.addEventListener('contextmenu', e=>{ if(!(e.target.closest && e.target.closest('input,textarea,[contenteditable="true"]'))) e.preventDefault(); });
+document.addEventListener('dragstart', e=>{ if(e.target && e.target.tagName==='IMG') e.preventDefault(); });   // dragging a photo out of the page to the desktop
 setInterval(checkPlanReminders, 30000);
 document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) checkPlanReminders(); });
 
