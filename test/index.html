@@ -2121,7 +2121,7 @@ function renderEquipmentRegistry(main){
     if(files.some(f=> f.type==='application/pdf' || /\.pdf$/i.test(f.name||''))) toast('ממיר PDF לתמונה...');
     for(const f of files.slice(0, room)){
       try{
-        const {dataUrl, note} = await photoOrPdfDataUrl(f, 1000, 0.7);
+        const {dataUrl, note} = await photoOrPdfDataUrl(f, 900, 0.65);
         eqPhotos.push({id:uid('photo'), caption:'', dataUrl});
         if(note) notes.push(note);
       }catch(err){ failed.push(f.name); }
@@ -2542,7 +2542,7 @@ function renderWorkers(main, contractorCrews){
       const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name||'');
       if(isPdf) toast('ממיר PDF לתמונה...');
       try{
-        const {dataUrl, note} = await photoOrPdfDataUrl(file, 1200, 0.75);
+        const {dataUrl, note} = await photoOrPdfDataUrl(file, 1080, 0.68);
         workerPhotoStaging[key] = dataUrl;
         fieldEl.innerHTML = docPhotoFieldInner(label, key, inputId);
         wireDocPhotoField(label, key, inputId);
@@ -2605,7 +2605,7 @@ function renderWorkers(main, contractorCrews){
     if(files.some(f=> f.type==='application/pdf' || /\.pdf$/i.test(f.name||''))) toast('ממיר PDF לתמונה...');
     for(const f of files.slice(0, room)){
       try{
-        const {dataUrl, note} = await photoOrPdfDataUrl(f, 1200, 0.75);
+        const {dataUrl, note} = await photoOrPdfDataUrl(f, 1080, 0.68);
         workerPhotoStaging[g.key].push({caption:'', dataUrl});
         if(note) notes.push(note);
       }catch(err){ failed.push(f.name); }
@@ -2984,7 +2984,8 @@ function newDraft(){
 /* Daily-log jobsite photos (15.10.2026): up to 20 per day, compressed a bit harder than before
    (was 5 photos at 1000px / 0.65) so that the shared Drive file doesn't balloon. Worker documents keep
    their own, higher quality settings (see compressImage call sites for worker docs). */
-const LOG_PHOTO_MAX = 20, LOG_PHOTO_DIM = 800, LOG_PHOTO_QUALITY = 0.55;
+// 03.12.2026: all new uploads ~20% lighter - log 800->720 px; worker docs 1200->1080 px, quality .75->.68; equipment 1000->900 px, .70->.65
+const LOG_PHOTO_MAX = 20, LOG_PHOTO_DIM = 720, LOG_PHOTO_QUALITY = 0.55;
 /* 16.10.2026: photos can also be attached to each "חריגים" row (up to ROW_PHOTO_MAX) and to the "הערות"
    section of the log (up to NOTES_PHOTO_MAX, log.notesPhotos[]), same compression as the log photos. */
 const ROW_PHOTO_MAX = 5, NOTES_PHOTO_MAX = 10;
